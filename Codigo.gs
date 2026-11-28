@@ -1,37 +1,61 @@
 /**
- * Backend – Relatório da Realidade Escolar 2026 · SEMED Lagoa da Canoa (v4)
+ * Backend – Relatório de Acompanhamento Técnico-Pedagógico 2026
+ * Gerência de Ensino · SEMED Lagoa da Canoa (v5)
  *
- * Novidades da v4:
- * - Notificações automáticas por e-mail via MailApp:
- *   1) Para a escola quando a SEMED cadastra/reabre uma observação com link direto para a etapa.
- *   2) Para a SEMED (e-mail configurável no painel) quando a escola finaliza o relatório ou envia correção.
- * - Registro do e-mail do gestor/coordenador no vínculo da escola e gestão de e-mails no painel.
- * - Otimização de performance com cache de instâncias de abas e dados em memória por requisição.
+ * Baseado no documento oficial: GERÊNCIA DE ENSINO 1 - RELATÓRIO
+ * Vínculo por CPF + Modalidade de Ensino (cada pessoa possui seu relatório individual
+ * mesmo que outros técnicos também estejam vinculados à mesma modalidade).
  *
- * COMO ATUALIZAR:
- * 1) Na planilha: Extensões > Apps Script, substitua TODO o código por este arquivo.
- * 2) Troque SENHA_ADMIN abaixo pela senha do painel administrativo.
- * 3) Execute configurar() uma vez (autorize o acesso à planilha, ao Drive e ao envio de e-mails).
- * 4) Implantar > Gerenciar implantações > lápis (editar) > Versão: "Nova versão" > Implantar.
- *    Assim a URL do app da Web continua a mesma e o index.html não precisa mudar de endereço.
+ * COMO CONFIGURAR NA NOVA PLANILHA:
+ * 1) Crie uma nova planilha no Google Sheets (ex: "Relatório Gerência de Ensino 2026").
+ * 2) Vá em: Extensões > Apps Script.
+ * 3) Apague qualquer código existente e cole TODO o conteúdo deste arquivo.
+ * 4) Em Configurações do projeto (ícone de engrenagem) > Propriedades do script, adicione a propriedade SENHA_ADMIN com a senha do painel.
+ * 5) No menu superior, selecione a função "configurar" e clique em "Executar".
+ *    (Conceda as permissões solicitadas: Planilhas, Drive e Envio de E-mails).
+ * 6) Clique em: Implantar > Nova implantação:
+ *    - Tipo: App da Web
+ *    - Descrição: v5 - Gerência de Ensino 2026
+ *    - Executar como: Eu (seu e-mail)
+ *    - Quem pode acessar: Qualquer pessoa
+ * 7) Clique em "Implantar" e copie a URL do app da Web gerada.
+ * 8) Cole a URL no arquivo index.html (na constante API_URL) e no Dados da planilha.txt.
  *
- * ABAS (criadas automaticamente):
- *  Escolas      – Escola | CPF | Nome | Função | E-mail | Vinculado em
- *  Respostas    – CPF | Escola | Etapa | Título | Resposta | Atualizado em | Concluída
- *  Observacoes  – Escola | Etapa | Título | Observação | Criada em | Status | Atendida em
- *  Config       – Chave | Valor   (guarda prazo de edição, e-mail da SEMED e URL do app)
+ * ABAS CRIADAS AUTOMATICAMENTE PELA FUNÇÃO configurar():
+ *  Modalidades  – Modalidade
+ *  Tecnicos     – Modalidade | CPF | Nome | Função / Área | E-mail | Vinculado em
+ *  Respostas    – CPF | Modalidade | Etapa | Título | Resposta | Atualizado em | Concluída
+ *  Observacoes  – Modalidade | Etapa | Título | Observação | Criada em | Status | Atendida em | CPF
+ *  Config       – Chave | Valor
  */
-const SENHA_ADMIN = 'semed2026';
-const URL_PADRAO_SISTEMA = 'https://relatorio.provacanoa.tech/';
+
+const URL_PADRAO_SISTEMA = 'https://relatoriosemed.provacanoa.tech/';
 const TZ = 'America/Maceio';
-const PASTA_FOTOS = 'Evidências – Relatório da Realidade Escolar 2026';
+const PASTA_FOTOS = 'Evidências – Relatório da Gerência de Ensino 2026';
+
+const MODALIDADES_PADRAO = [
+  'Educação Infantil',
+  'Ensino Fundamental I',
+  'Ensino Fundamental II',
+  'Educação de Jovens e Adultos (EJA)',
+  'Educação Especial / Inclusiva',
+  'Tempo Integral'
+];
+
 const CAB = {
-  Escolas: ['Escola', 'CPF', 'Nome', 'Função', 'E-mail', 'Vinculado em'],
-  Respostas: ['CPF', 'Escola', 'Etapa', 'Título', 'Resposta', 'Atualizado em', 'Concluída'],
-  Observacoes: ['Escola', 'Etapa', 'Título', 'Observação', 'Criada em', 'Status', 'Atendida em'],
+  Modalidades: ['Modalidade'],
+  Tecnicos: ['Modalidade', 'CPF', 'Nome', 'Função / Área', 'E-mail', 'Vinculado em'],
+  Respostas: ['CPF', 'Modalidade', 'Etapa', 'Título', 'Resposta', 'Atualizado em', 'Concluída'],
+  Observacoes: ['Modalidade', 'Etapa', 'Título', 'Observação', 'Criada em', 'Status', 'Atendida em', 'CPF'],
   Config: ['Chave', 'Valor']
 };
-const TEXTO = { Escolas: ['B:B'], Respostas: ['A:A'], Observacoes: ['E:E', 'G:G'], Config: ['B:B'] };
+
+const TEXTO = {
+  Tecnicos: ['B:B'],
+  Respostas: ['A:A'],
+  Observacoes: ['E:E', 'G:G', 'H:H'],
+  Config: ['B:B']
+};
 
 let _SS = null;
 const _SHEETS = {};
@@ -42,9 +66,16 @@ function getSS() {
   return _SS;
 }
 
-let _COLUNAS_ESCOLAS_OK = false;
-function garantirColunasEscolas(s) {
-  if (!s || _COLUNAS_ESCOLAS_OK) return;
+function getNomeAbaEntidade() {
+  const ss = getSS();
+  if (ss.getSheetByName('Tecnicos')) return 'Tecnicos';
+  if (ss.getSheetByName('Escolas')) return 'Escolas';
+  return 'Tecnicos';
+}
+
+let _COLUNAS_TECNICOS_OK = false;
+function garantirColunasEntidade(s) {
+  if (!s || _COLUNAS_TECNICOS_OK) return;
   const lastCol = s.getLastColumn();
   if (lastCol === 0) return;
   const header = s.getRange(1, 1, 1, Math.max(lastCol, 6)).getValues()[0].map(h => String(h || '').trim());
@@ -58,20 +89,23 @@ function garantirColunasEscolas(s) {
       s.getRange(1, 6).setValue('Vinculado em').setFontWeight('bold').setBackground('#2f7a62').setFontColor('#fff');
     }
   }
-  _COLUNAS_ESCOLAS_OK = true;
+  _COLUNAS_TECNICOS_OK = true;
 }
 
 function configurar() {
   const ss = getSS();
   Object.keys(CAB).forEach(n => {
     let s = ss.getSheetByName(n);
+    if (n === 'Tecnicos' && !s && ss.getSheetByName('Escolas')) {
+      s = ss.getSheetByName('Escolas');
+    }
     const h = CAB[n];
     if (!s) {
       s = ss.insertSheet(n);
       s.setFrozenRows(1);
       (TEXTO[n] || []).forEach(r => s.getRange(r).setNumberFormat('@'));
     }
-    if (n === 'Escolas') garantirColunasEscolas(s);
+    if (n === 'Tecnicos' || n === 'Escolas') garantirColunasEntidade(s);
     const lastCol = s.getLastColumn();
     const lastRow = s.getLastRow();
     if (lastCol < h.length || lastRow === 0) {
@@ -80,23 +114,36 @@ function configurar() {
       s.getRange(1, 1, 1, h.length).setFontWeight('bold').setBackground('#2f7a62').setFontColor('#fff');
     }
   });
+  // Popula modalidades padrão se a aba Modalidades estiver vazia
+  const sm = aba('Modalidades');
+  if (sm.getLastRow() <= 1) {
+    MODALIDADES_PADRAO.forEach(m => sm.appendRow([m]));
+  }
   pasta();
 }
 
 function aba(nome) {
   if (_SHEETS[nome]) return _SHEETS[nome];
   const ss = getSS();
-  let s = ss.getSheetByName(nome);
-  const h = CAB[nome];
+  let realNome = nome;
+  if (nome === 'Tecnicos' || nome === 'Escolas') {
+    realNome = getNomeAbaEntidade();
+  }
+  let s = ss.getSheetByName(realNome);
+  const h = CAB[nome] || CAB[realNome];
   if (!s) {
-    s = ss.insertSheet(nome);
+    s = ss.insertSheet(realNome);
     s.setFrozenRows(1);
-    (TEXTO[nome] || []).forEach(r => s.getRange(r).setNumberFormat('@'));
+    (TEXTO[realNome] || TEXTO[nome] || []).forEach(r => s.getRange(r).setNumberFormat('@'));
     if (h) {
       s.getRange(1, 1, 1, h.length).setValues([h]).setFontWeight('bold').setBackground('#2f7a62').setFontColor('#fff');
     }
+    if (realNome === 'Modalidades') {
+      MODALIDADES_PADRAO.forEach(m => s.appendRow([m]));
+    }
   }
   _SHEETS[nome] = s;
+  _SHEETS[realNome] = s;
   return s;
 }
 
@@ -108,7 +155,13 @@ const quando = v => v instanceof Date ? Utilities.formatDate(v, TZ, 'dd/MM/yyyy 
 const sim = v => v === true || String(v).toUpperCase() === 'TRUE';
 const br = iso => iso ? iso.split('-').reverse().join('/') : '';
 
-function doGet() { return out({ ok: true, servico: 'Relatório da Realidade Escolar', versao: 4 }); }
+function doGet() {
+  return out({
+    ok: true,
+    servico: 'Relatório de Acompanhamento Técnico-Pedagógico – Gerência de Ensino',
+    versao: 5
+  });
+}
 
 function doPost(e) {
   _CACHE = {};
@@ -123,7 +176,7 @@ function doPost(e) {
   }
 }
 
-/* ---------- configuração: prazo, e-mail admin e appUrl ---------- */
+/* ---------- Configurações: prazo, e-mail admin e appUrl ---------- */
 function prazo() {
   if (_CACHE.prazo !== undefined) return _CACHE.prazo;
   const l = aba('Config').getDataRange().getValues().slice(1).find(x => x[0] === 'prazo');
@@ -166,10 +219,19 @@ function gravaAppUrl(url) {
   if (n > 0) s.getRange(n + 1, 2).setValue(url); else s.appendRow(['app_url', url]);
 }
 
-/* ---------- leitura de dados ---------- */
-function escolas() {
-  if (_CACHE.escolas) return _CACHE.escolas;
-  const values = aba('Escolas').getDataRange().getValues();
+/* ---------- Modalidades e Vínculos ---------- */
+function modalidades() {
+  if (_CACHE.modalidades) return _CACHE.modalidades;
+  const values = aba('Modalidades').getDataRange().getValues();
+  const list = values.slice(1).map(l => String(l[0] || '').trim()).filter(Boolean);
+  _CACHE.modalidades = list;
+  return list;
+}
+
+function tecnicos() {
+  if (_CACHE.tecnicos) return _CACHE.tecnicos;
+  const s = aba('Tecnicos');
+  const values = s.getDataRange().getValues();
   if (values.length <= 1) return [];
   const header = values[0].map(h => String(h || '').trim());
   let colEmail = header.indexOf('E-mail');
@@ -181,61 +243,94 @@ function escolas() {
     if (colEmail !== -1 && l[colEmail] && String(l[colEmail]).includes('@')) {
       email = String(l[colEmail]).trim();
     }
+    const mod = String(l[0] || '').trim();
     return {
       row: k + 2,
-      escola: String(l[0] || '').trim(),
+      escola: mod, // compatibilidade com frontend (modalidade)
+      modalidade: mod,
       cpf: c ? c.padStart(11, '0') : '',
       nome: l[2] || '',
       funcao: l[3] || '',
       email: email
     };
-  }).filter(x => x.escola);
-  _CACHE.escolas = list;
+  }).filter(x => x.modalidade);
+  _CACHE.tecnicos = list;
   return list;
 }
 
+function findVinculo(cpf, modalidade) {
+  return tecnicos().find(y => y.modalidade === modalidade && y.cpf === cpf);
+}
+
 function resumo(cpf) {
-  const m = escolas().filter(x => x.cpf === cpf);
+  const m = tecnicos().filter(x => x.cpf === cpf);
+  const minhas = m.map(x => x.modalidade);
+  const disp = modalidades().filter(mod => !minhas.includes(mod));
   return {
     ok: true,
     nome: m[0] ? m[0].nome : '',
     email: m[0] ? m[0].email : '',
-    escolas: m.map(x => x.escola),
-    funcoes: Object.fromEntries(m.map(x => [x.escola, x.funcao])),
-    emails: Object.fromEntries(m.map(x => [x.escola, x.email]))
+    escolas: minhas,
+    modalidades: minhas,
+    disponiveis: disp,
+    funcoes: Object.fromEntries(m.map(x => [x.modalidade, x.funcao])),
+    emails: Object.fromEntries(m.map(x => [x.modalidade, x.email]))
   };
 }
 
-function obsEscola(escola) {
+function obsKey(modalidade, cpf) {
+  return (cpf ? cpf + '|' : '') + modalidade;
+}
+
+function obsEntidade(modalidade, cpf) {
   if (!_CACHE.obs) {
     const all = {};
     aba('Observacoes').getDataRange().getValues().slice(1).forEach(l => {
-      const esc = String(l[0]).trim();
-      if (!all[esc]) all[esc] = {};
-      all[esc][l[1]] = { texto: l[3], data: dia(l[4]), status: String(l[5] || 'pendente'), atendida: dia(l[6]) };
+      const mod = String(l[0] || '').trim();
+      const rawCpf = so(l[7]);
+      const rowCpf = rawCpf ? rawCpf.padStart(11, '0') : '';
+      const k = obsKey(mod, rowCpf);
+      const st = String(l[5] || 'pendente');
+      const dtAt = dia(l[6]);
+      if (!all[k]) all[k] = {};
+      all[k][l[1]] = {
+        texto: l[3],
+        data: dia(l[4]),
+        status: st === 'atendida' ? 'revisao' : st,
+        atendida: dtAt,
+        aprovada: st === 'aprovada' ? dtAt : ''
+      };
     });
     _CACHE.obs = all;
   }
-  return _CACHE.obs[escola] || {};
+  return _CACHE.obs[obsKey(modalidade, cpf)] || {};
 }
 
-function pendente(escola, etapa) { const o = obsEscola(escola)[etapa]; return !!o && o.status === 'pendente'; }
+function pendente(modalidade, etapa, cpf) {
+  const o = obsEntidade(modalidade, cpf)[etapa];
+  return !!o && o.status === 'pendente';
+}
 
-function respostasEscola(escola) {
+function respostasEntidade(modalidade, cpf) {
   const respostas = {}, concluidas = [];
   aba('Respostas').getDataRange().getValues().slice(1).forEach(l => {
-    if (String(l[1]).trim() === escola) { respostas[l[2]] = l[4]; if (sim(l[6])) concluidas.push(l[2]); }
+    const rowCpf = so(l[0]).padStart(11, '0');
+    const rowMod = String(l[1] || '').trim();
+    if (rowMod === modalidade && (!cpf || rowCpf === cpf)) {
+      respostas[l[2]] = l[4];
+      if (sim(l[6])) concluidas.push(l[2]);
+    }
   });
   return { respostas, concluidas };
 }
 
-function dono(cpf, escola) {
+function dono(cpf, modalidade) {
   if (cpf.length !== 11) return 'CPF inválido.';
-  const x = escolas().find(y => y.escola === escola);
-  return x && x.cpf === cpf ? '' : 'Escola não vinculada a este CPF.';
+  const x = findVinculo(cpf, modalidade);
+  return x ? '' : 'Modalidade não vinculada a este CPF.';
 }
 
-/* ---------- envio de notificações por e-mail ---------- */
+/* ---------- Envio de notificações por e-mail ---------- */
 
 function escapeHtml(str) {
   return String(str || '')
@@ -248,7 +343,7 @@ function escapeHtml(str) {
 
 function emailLayoutBase(title, greetingHtml, cardsHtml, btnText, btnLink, disclaimerText) {
   const cleanLink = /^https?:\/\//i.test(btnLink || '') ? btnLink : '';
-  const disc = disclaimerText || 'Mensagem automática do Relatório da Realidade Escolar 2026. Em caso de dúvida, responda a este e-mail.';
+  const disc = disclaimerText || 'Mensagem automática do Relatório de Acompanhamento Técnico-Pedagógico 2026. Em caso de dúvida, responda a este e-mail.';
 
   return `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -263,10 +358,8 @@ function emailLayoutBase(title, greetingHtml, cardsHtml, btnText, btnLink, discl
 <tr>
   <td align="center" style="padding:0 12px;">
 
-    <!-- Container Principal -->
     <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background-color:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #DCE6E1;">
 
-      <!-- Faixa tricolor (identidade Lagoa da Canoa) -->
       <tr>
         <td height="6" style="font-size:0;line-height:0;padding:0;">
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
@@ -279,11 +372,10 @@ function emailLayoutBase(title, greetingHtml, cardsHtml, btnText, btnLink, discl
         </td>
       </tr>
 
-      <!-- Título Principal -->
       <tr>
         <td style="padding:28px 36px 0 36px;">
           <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;font-weight:bold;color:#3A8266;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">
-            SEMED · Prefeitura de Lagoa da Canoa
+            SEMED · Gerência de Ensino · Lagoa da Canoa
           </div>
           <h1 style="margin:0;font-family:Georgia,'Times New Roman',serif;font-size:23px;line-height:31px;font-weight:bold;color:#1F5A45;">
             ${escapeHtml(title)}
@@ -291,17 +383,14 @@ function emailLayoutBase(title, greetingHtml, cardsHtml, btnText, btnLink, discl
         </td>
       </tr>
 
-      <!-- Mensagem / Saudação -->
       <tr>
         <td style="padding:16px 36px 0 36px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:24px;color:#33413B;">
           ${greetingHtml}
         </td>
       </tr>
 
-      <!-- Cards de Informação -->
       ${cardsHtml}
 
-      <!-- Botão de Ação (compatível com todos os clientes sem VML) -->
       ${cleanLink ? `
       <tr>
         <td align="center" style="padding:28px 36px 0 36px;">
@@ -317,7 +406,6 @@ function emailLayoutBase(title, greetingHtml, cardsHtml, btnText, btnLink, discl
         </td>
       </tr>
 
-      <!-- Link Alternativo para Copiar -->
       <tr>
         <td align="center" style="padding:18px 36px 28px 36px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:18px;color:#7A8882;">
           O botão não abriu? Acesse pelo endereço abaixo:<br>
@@ -325,13 +413,11 @@ function emailLayoutBase(title, greetingHtml, cardsHtml, btnText, btnLink, discl
         </td>
       </tr>
       ` : `
-      <!-- Margem inferior entre os cards e o rodapé quando não há botão -->
       <tr>
-        <td height="28" style="height:28px;font-size:0;line-height:0;padding:0;mso-line-height-rule:exactly;">&nbsp;</td>
+        <td height="28" style="height:28px;font-size:0;line-height:0;padding:0;">&nbsp;</td>
       </tr>
       `}
 
-      <!-- Rodapé Institucional Verde -->
       <tr>
         <td align="center" bgcolor="#1F5A45" style="padding:20px 32px;background-color:#1F5A45;">
           <div style="font-family:Georgia,'Times New Roman',serif;font-size:16px;line-height:22px;font-weight:bold;color:#FFFFFF;">
@@ -345,7 +431,6 @@ function emailLayoutBase(title, greetingHtml, cardsHtml, btnText, btnLink, discl
 
     </table>
 
-    <!-- Aviso inferior -->
     <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;">
       <tr>
         <td align="center" style="padding:16px 20px 0 20px;font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:16px;color:#7A8882;">
@@ -362,34 +447,30 @@ function emailLayoutBase(title, greetingHtml, cardsHtml, btnText, btnLink, discl
 </html>`;
 }
 
-function enviarEmailObservacao(escolaNome, etapaId, etapaTitulo, obsTexto, appUrlParam) {
+function enviarEmailObservacao(modalidade, cpf, etapaId, etapaTitulo, obsTexto, appUrlParam) {
   try {
-    if (!escolaNome) {
-      Logger.log('Aviso: Nenhum nome de escola informado.');
-      return false;
-    }
-    const esc = escolas().find(x => x.escola === escolaNome);
-    if (!esc || !esc.email) {
-      Logger.log('Aviso: Escola sem e-mail cadastrado para envio de observação: ' + escolaNome);
+    if (!modalidade) return false;
+    const tec = cpf ? findVinculo(cpf, modalidade) : tecnicos().find(x => x.modalidade === modalidade);
+    if (!tec || !tec.email) {
+      Logger.log('Aviso: Profissional sem e-mail cadastrado para envio de observação.');
       return false;
     }
     const rawBase = appUrlParam || appUrl() || URL_PADRAO_SISTEMA || '';
     const base = /^https?:\/\//i.test(rawBase) ? rawBase : '';
-    const link = base ? (base + (base.includes('?') ? '&' : '?') + 'escola=' + encodeURIComponent(escolaNome) + '&etapa=' + encodeURIComponent(etapaId)) : '';
+    const link = base ? (base + (base.includes('?') ? '&' : '?') + 'escola=' + encodeURIComponent(modalidade) + '&etapa=' + encodeURIComponent(etapaId)) : '';
 
-    const title = 'A SEMED deixou uma observação no relatório da sua escola';
-    const greeting = `Olá, <b>${escapeHtml(esc.nome || 'Gestor(a)')}</b> (${escapeHtml(esc.funcao || 'Equipe Gestora')}).<br>A equipe da SEMED analisou o relatório da sua unidade escolar e registrou o ajuste abaixo.`;
+    const title = 'A SEMED registrou um apontamento no seu relatório técnico-pedagógico';
+    const greeting = `Olá, <b>${escapeHtml(tec.nome || 'Profissional')}</b> (${escapeHtml(tec.funcao || 'Gerência de Ensino')}).<br>A coordenação da SEMED analisou o seu Relatório de Acompanhamento Técnico-Pedagógico e registrou o apontamento abaixo:`;
 
     const cards = `
-    <!-- Escola e etapa -->
     <tr>
       <td style="padding:20px 36px 0 36px;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
           <tr>
             <td width="5" bgcolor="#3A8266" style="width:5px;font-size:0;line-height:0;border-radius:3px 0 0 3px;">&nbsp;</td>
             <td bgcolor="#EEF5F1" style="padding:14px 18px;font-family:Arial,Helvetica,sans-serif;border-radius:0 8px 8px 0;">
-              <div style="font-size:12px;line-height:16px;color:#5B6B64;">Escola</div>
-              <div style="margin-top:2px;font-size:16px;line-height:22px;font-weight:bold;color:#1F5A45;">${escapeHtml(escolaNome)}</div>
+              <div style="font-size:12px;line-height:16px;color:#5B6B64;">Modalidade</div>
+              <div style="margin-top:2px;font-size:16px;line-height:22px;font-weight:bold;color:#1F5A45;">${escapeHtml(modalidade)}</div>
               <div style="margin-top:10px;font-size:12px;line-height:16px;color:#5B6B64;">Etapa do relatório</div>
               <div style="margin-top:2px;font-size:15px;line-height:21px;font-weight:bold;color:#1B2621;">${escapeHtml(etapaTitulo || etapaId)}</div>
             </td>
@@ -398,14 +479,13 @@ function enviarEmailObservacao(escolaNome, etapaId, etapaTitulo, obsTexto, appUr
       </td>
     </tr>
 
-    <!-- Ajuste solicitado -->
     <tr>
       <td style="padding:14px 36px 0 36px;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
           <tr>
             <td width="5" bgcolor="#FF7A2B" style="width:5px;font-size:0;line-height:0;border-radius:3px 0 0 3px;">&nbsp;</td>
             <td bgcolor="#FFF4EB" style="padding:16px 18px;font-family:Arial,Helvetica,sans-serif;border-radius:0 8px 8px 0;">
-              <div style="font-size:13px;line-height:18px;font-weight:bold;color:#B8470A;">Ajuste solicitado</div>
+              <div style="font-size:13px;line-height:18px;font-weight:bold;color:#B8470A;">Apontamento / Ajuste solicitado</div>
               <div style="margin-top:6px;font-size:16px;line-height:25px;color:#2A2018;">${escapeHtml(obsTexto).replace(/\n/g, '<br>')}</div>
             </td>
           </tr>
@@ -414,32 +494,20 @@ function enviarEmailObservacao(escolaNome, etapaId, etapaTitulo, obsTexto, appUr
     </tr>`;
 
     const html = emailLayoutBase(title, greeting, cards, 'Abrir etapa no relatório', link);
-
-    const plainText = `A SEMED deixou uma observação no relatório da sua escola
-
-Olá, ${esc.nome || 'Gestor(a)'} (${esc.funcao || 'Equipe Gestora'}),
-
-A equipe da SEMED analisou o relatório da sua unidade escolar e registrou o seguinte ajuste:
-
-Escola: ${escolaNome}
+    const plainText = `Apontamento no Relatório Técnico-Pedagógico 2026
+Modalidade: ${modalidade}
+Profissional: ${tec.nome || ''}
 Etapa: ${etapaTitulo || etapaId}
-
-Ajuste Solicitado:
+Apontamento:
 ${obsTexto}
-
-Para acessar e ajustar diretamente esta etapa no sistema, acesse:
-${link || '(Acesse o sistema e abra a etapa indicada)'}
-
----
-Prefeitura Municipal de Lagoa da Canoa · Secretaria Municipal de Educação
-Mensagem automática do Relatório da Realidade Escolar 2026.`;
+Link para acesso: ${link || '(Acesse o sistema)'}`;
 
     MailApp.sendEmail({
-      to: esc.email,
-      subject: '[SEMED] Ajuste solicitado no Relatório Escolar – ' + escolaNome,
+      to: tec.email,
+      subject: '[SEMED] Apontamento no Relatório Técnico-Pedagógico – ' + modalidade,
       body: plainText,
       htmlBody: html,
-      name: 'Relatório Escolar 2026'
+      name: 'Gerência de Ensino 2026'
     });
     return true;
   } catch (err) {
@@ -448,43 +516,36 @@ Mensagem automática do Relatório da Realidade Escolar 2026.`;
   }
 }
 
-function enviarEmailFinalizacao(escolaNome, responsavelNome, responsavelFuncao, appUrlParam) {
+function enviarEmailFinalizacao(modalidade, responsavelNome, responsavelFuncao, appUrlParam) {
   try {
-    if (!escolaNome) {
-      Logger.log('Aviso: Nenhum nome de escola informado.');
-      return false;
-    }
+    if (!modalidade) return false;
     const dest = adminEmail();
-    if (!dest) {
-      Logger.log('Aviso: E-mail da SEMED não configurado. Notificação de finalização não enviada.');
-      return false;
-    }
+    if (!dest) return false;
     const rawBase = appUrlParam || appUrl() || URL_PADRAO_SISTEMA || '';
     const base = /^https?:\/\//i.test(rawBase) ? rawBase : '';
     const link = base ? (base + (base.includes('?') ? '&' : '?') + 'admin=1') : '';
 
-    const title = 'Relatório da Realidade Escolar 2026 Finalizado';
-    const greeting = `Olá, equipe da SEMED.<br>A unidade escolar abaixo concluiu o preenchimento e assinou todas as etapas do Relatório da Realidade Escolar 2026:`;
+    const title = 'Relatório Técnico-Pedagógico 2026 Finalizado';
+    const greeting = `Olá, equipe da SEMED.<br>O profissional abaixo concluiu o preenchimento e assinou o Relatório de Acompanhamento Técnico-Pedagógico 2026:`;
 
     const cards = `
-    <!-- Resumo de Conclusão -->
     <tr>
       <td style="padding:20px 36px 0 36px;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
           <tr>
             <td width="5" bgcolor="#3A8266" style="width:5px;font-size:0;line-height:0;border-radius:3px 0 0 3px;">&nbsp;</td>
             <td bgcolor="#EEF5F1" style="padding:16px 20px;font-family:Arial,Helvetica,sans-serif;border-radius:0 8px 8px 0;">
-              <div style="font-size:12px;line-height:16px;color:#5B6B64;">Unidade escolar</div>
-              <div style="margin-top:2px;font-size:17px;line-height:23px;font-weight:bold;color:#1F5A45;">${escapeHtml(escolaNome)}</div>
+              <div style="font-size:12px;line-height:16px;color:#5B6B64;">Modalidade de Ensino</div>
+              <div style="margin-top:2px;font-size:17px;line-height:23px;font-weight:bold;color:#1F5A45;">${escapeHtml(modalidade)}</div>
               
               <div style="margin-top:12px;font-size:12px;line-height:16px;color:#5B6B64;">Responsável pelo envio</div>
-              <div style="margin-top:2px;font-size:15px;line-height:21px;font-weight:bold;color:#1B2621;">${escapeHtml(responsavelNome || 'Gestor(a)')} (${escapeHtml(responsavelFuncao || 'Equipe Diretiva')})</div>
+              <div style="margin-top:2px;font-size:15px;line-height:21px;font-weight:bold;color:#1B2621;">${escapeHtml(responsavelNome || 'Técnico(a)')} (${escapeHtml(responsavelFuncao || 'Gerência de Ensino')})</div>
               
               <div style="margin-top:12px;font-size:12px;line-height:16px;color:#5B6B64;">Data de finalização</div>
               <div style="margin-top:2px;font-size:14px;line-height:20px;color:#33413B;">${quando(new Date())}</div>
 
               <div style="margin-top:12px;font-size:12px;line-height:16px;color:#5B6B64;">Situação</div>
-              <div style="margin-top:2px;font-size:14px;line-height:20px;font-weight:bold;color:#2F7A62;">✓ Todas as 30 etapas concluídas e assinadas</div>
+              <div style="margin-top:2px;font-size:14px;line-height:20px;font-weight:bold;color:#2F7A62;">✓ Todas as etapas concluídas e assinadas</div>
             </td>
           </tr>
         </table>
@@ -492,26 +553,18 @@ function enviarEmailFinalizacao(escolaNome, responsavelNome, responsavelFuncao, 
     </tr>`;
 
     const html = emailLayoutBase(title, greeting, cards, 'Abrir painel administrativo', link);
-
-    const plainText = `Relatório da Realidade Escolar 2026 Finalizado
-
-Unidade Escolar: ${escolaNome}
-Responsável: ${responsavelNome || 'Gestor(a)'} (${responsavelFuncao || 'Equipe Diretiva'})
+    const plainText = `Relatório Técnico-Pedagógico 2026 Finalizado
+Modalidade: ${modalidade}
+Responsável: ${responsavelNome || 'Técnico(a)'} (${responsavelFuncao || 'Gerência de Ensino'})
 Data: ${quando(new Date())}
-Status: Todas as 30 etapas concluídas e assinadas
-
-Acesse o painel administrativo da SEMED para consultar ou imprimir:
-${link || '(Acesse o painel administrativo)'}
-
----
-Prefeitura Municipal de Lagoa da Canoa · Secretaria Municipal de Educação`;
+Status: Concluído e assinado`;
 
     MailApp.sendEmail({
       to: dest,
-      subject: '[SEMED] Relatório Finalizado – ' + escolaNome,
+      subject: '[SEMED] Relatório Finalizado – ' + (responsavelNome || modalidade),
       body: plainText,
       htmlBody: html,
-      name: 'Relatório Escolar 2026'
+      name: 'Gerência de Ensino 2026'
     });
     return true;
   } catch (err) {
@@ -520,45 +573,37 @@ Prefeitura Municipal de Lagoa da Canoa · Secretaria Municipal de Educação`;
   }
 }
 
-function enviarEmailCorrecao(escolaNome, responsavelNome, responsavelFuncao, etapaId, etapaTitulo, appUrlParam) {
+function enviarEmailCorrecao(modalidade, responsavelNome, responsavelFuncao, etapaId, etapaTitulo, appUrlParam) {
   try {
-    if (!escolaNome) {
-      Logger.log('Aviso: Nenhum nome de escola informado.');
-      return false;
-    }
+    if (!modalidade) return false;
     const dest = adminEmail();
-    if (!dest) {
-      Logger.log('Aviso: E-mail da SEMED não configurado. Notificação de correção não enviada.');
-      return false;
-    }
+    if (!dest) return false;
     const rawBase = appUrlParam || appUrl() || URL_PADRAO_SISTEMA || '';
     const base = /^https?:\/\//i.test(rawBase) ? rawBase : '';
     const link = base ? (base + (base.includes('?') ? '&' : '?') + 'admin=1') : '';
 
-    const title = 'Ajuste enviado para revisão da SEMED';
-    const greeting = `Olá, equipe da SEMED.<br>A unidade escolar abaixo enviou o ajuste solicitado no Relatório da Realidade Escolar 2026. Acesse o painel para analisar e aprovar:`;
+    const title = 'Ajuste no Relatório Técnico-Pedagógico enviado para revisão';
+    const greeting = `Olá, equipe da SEMED.<br>O profissional abaixo enviou o ajuste solicitado no Relatório Técnico-Pedagógico 2026. Acesse o painel para analisar:`;
 
     const cards = `
-    <!-- Escola e etapa -->
     <tr>
       <td style="padding:20px 36px 0 36px;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
           <tr>
             <td width="5" bgcolor="#3A8266" style="width:5px;font-size:0;line-height:0;border-radius:3px 0 0 3px;">&nbsp;</td>
             <td bgcolor="#EEF5F1" style="padding:14px 18px;font-family:Arial,Helvetica,sans-serif;border-radius:0 8px 8px 0;">
-              <div style="font-size:12px;line-height:16px;color:#5B6B64;">Escola</div>
-              <div style="margin-top:2px;font-size:16px;line-height:22px;font-weight:bold;color:#1F5A45;">${escapeHtml(escolaNome)}</div>
+              <div style="font-size:12px;line-height:16px;color:#5B6B64;">Modalidade</div>
+              <div style="margin-top:2px;font-size:16px;line-height:22px;font-weight:bold;color:#1F5A45;">${escapeHtml(modalidade)}</div>
               <div style="margin-top:10px;font-size:12px;line-height:16px;color:#5B6B64;">Etapa corrigida</div>
               <div style="margin-top:2px;font-size:15px;line-height:21px;font-weight:bold;color:#1B2621;">${escapeHtml(etapaTitulo || etapaId)}</div>
               <div style="margin-top:10px;font-size:12px;line-height:16px;color:#5B6B64;">Responsável pelo envio</div>
-              <div style="margin-top:2px;font-size:14px;line-height:20px;color:#33413B;">${escapeHtml(responsavelNome || 'Gestor(a)')} (${escapeHtml(responsavelFuncao || 'Equipe Diretiva')})</div>
+              <div style="margin-top:2px;font-size:14px;line-height:20px;color:#33413B;">${escapeHtml(responsavelNome || 'Técnico(a)')} (${escapeHtml(responsavelFuncao || 'Gerência de Ensino')})</div>
             </td>
           </tr>
         </table>
       </td>
     </tr>
 
-    <!-- Status da revisão -->
     <tr>
       <td style="padding:14px 36px 0 36px;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
@@ -566,7 +611,7 @@ function enviarEmailCorrecao(escolaNome, responsavelNome, responsavelFuncao, eta
             <td width="5" bgcolor="#2B6CB0" style="width:5px;font-size:0;line-height:0;border-radius:3px 0 0 3px;">&nbsp;</td>
             <td bgcolor="#EBF8FF" style="padding:16px 18px;font-family:Arial,Helvetica,sans-serif;border-radius:0 8px 8px 0;">
               <div style="font-size:13px;line-height:18px;font-weight:bold;color:#2B6CB0;">Situação da etapa</div>
-              <div style="margin-top:6px;font-size:16px;line-height:24px;color:#1A365D;">Aguardando análise e aprovação da SEMED</div>
+              <div style="margin-top:6px;font-size:16px;line-height:24px;color:#1A365D;">Aguardando validação da SEMED</div>
               <div style="margin-top:6px;font-size:12px;color:#4A5568;">Enviado em: ${quando(new Date())}</div>
             </td>
           </tr>
@@ -574,27 +619,19 @@ function enviarEmailCorrecao(escolaNome, responsavelNome, responsavelFuncao, eta
       </td>
     </tr>`;
 
-    const html = emailLayoutBase(title, greeting, cards, 'Ver e aprovar no painel', link);
-
+    const html = emailLayoutBase(title, greeting, cards, 'Ver e validar no painel', link);
     const plainText = `Ajuste enviado para revisão da SEMED
-
-Unidade Escolar: ${escolaNome}
-Etapa Corrigida: ${etapaTitulo || etapaId}
-Responsável: ${responsavelNome || 'Gestor(a)'} (${responsavelFuncao || 'Equipe Diretiva'})
-Data: ${quando(new Date())}
-
-Acesse o painel administrativo da SEMED para analisar e aprovar:
-${link || '(Acesse o painel administrativo)'}
-
----
-Prefeitura Municipal de Lagoa da Canoa · Secretaria Municipal de Educação`;
+Modalidade: ${modalidade}
+Etapa: ${etapaTitulo || etapaId}
+Responsável: ${responsavelNome || 'Técnico(a)'} (${responsavelFuncao || 'Gerência de Ensino'})
+Data: ${quando(new Date())}`;
 
     MailApp.sendEmail({
       to: dest,
-      subject: '[SEMED] Correção Enviada – ' + escolaNome + ' (' + (etapaTitulo || etapaId) + ')',
+      subject: '[SEMED] Correção Enviada – ' + (responsavelNome || modalidade) + ' (' + (etapaTitulo || etapaId) + ')',
       body: plainText,
       htmlBody: html,
-      name: 'Relatório Escolar 2026'
+      name: 'Gerência de Ensino 2026'
     });
     return true;
   } catch (err) {
@@ -603,23 +640,19 @@ Prefeitura Municipal de Lagoa da Canoa · Secretaria Municipal de Educação`;
   }
 }
 
-/**
- * Função para testar o envio de e-mails e autorizar as permissões do Google diretamente pelo editor do Apps Script.
- * Selecione esta função no menu superior do Apps Script e clique em "Executar".
- */
 function testarEnvioEmail() {
   const emailAdmin = adminEmail() || (typeof Session !== 'undefined' && Session.getActiveUser ? Session.getActiveUser().getEmail() : '');
-  const escComEmail = escolas().find(x => x.email);
-  const dest = emailAdmin || (escComEmail ? escComEmail.email : '');
+  const tecComEmail = tecnicos().find(x => x.email);
+  const dest = emailAdmin || (tecComEmail ? tecComEmail.email : '');
 
   if (!dest) {
-    Logger.log('Atenção: Nenhum e-mail de destino encontrado para o teste. Configure o e-mail da SEMED no painel de administração ou cadastre um e-mail para alguma escola.');
+    Logger.log('Atenção: Nenhum e-mail de destino configurado.');
     return false;
   }
 
   const link = appUrl() || URL_PADRAO_SISTEMA || '';
   const title = 'Teste de Notificação por E-mail';
-  const greeting = 'Olá!<br>Este e-mail confirma que o serviço de envio do <strong>Relatório da Realidade Escolar 2026</strong> está ativo, com alta entregabilidade diretamente na Caixa de Entrada.';
+  const greeting = 'Olá!<br>Este e-mail confirma que o serviço de envio do <strong>Relatório de Acompanhamento Técnico-Pedagógico 2026 (Gerência de Ensino)</strong> está ativo e configurado com sucesso.';
 
   const cards = `
   <tr>
@@ -630,232 +663,277 @@ function testarEnvioEmail() {
           <td bgcolor="#EEF5F1" style="padding:16px 20px;font-family:Arial,Helvetica,sans-serif;border-radius:0 8px 8px 0;">
             <div style="font-size:12px;line-height:16px;color:#5B6B64;">Status do serviço</div>
             <div style="margin-top:2px;font-size:16px;line-height:22px;font-weight:bold;color:#1F5A45;">✓ MailApp operacional (Alta Entregabilidade)</div>
-            
             <div style="margin-top:12px;font-size:12px;line-height:16px;color:#5B6B64;">Data e hora do teste</div>
             <div style="margin-top:2px;font-size:14px;line-height:20px;color:#33413B;">${new Date().toLocaleString('pt-BR')}</div>
-            
             <div style="margin-top:12px;font-size:12px;line-height:16px;color:#5B6B64;">Endereço de destino</div>
             <div style="margin-top:2px;font-size:14px;line-height:20px;color:#33413B;">${escapeHtml(dest)}</div>
-
-            <div style="margin-top:12px;font-size:12px;line-height:16px;color:#5B6B64;">Endereço do sistema (GitHub Pages)</div>
-            <div style="margin-top:2px;font-size:13px;line-height:19px;color:#1F5A45;word-break:break-all;"><b>${escapeHtml(link)}</b></div>
           </td>
         </tr>
       </table>
     </td>
   </tr>`;
 
-  const html = emailLayoutBase(title, greeting, cards, 'Acessar Relatório Escolar 2026', link, 'Mensagem de teste gerada pelo editor do Apps Script.');
-
-  const plainText = `Teste de Notificação por E-mail – Relatório da Realidade Escolar 2026
-
-Olá!
-Este e-mail confirma que o serviço de envio do Relatório da Realidade Escolar 2026 está ativo e configurado com alta entregabilidade.
-
-Destino: ${dest}
-Data: ${new Date().toLocaleString('pt-BR')}
-Link: ${link}
-
----
-Prefeitura Municipal de Lagoa da Canoa · Secretaria Municipal de Educação`;
+  const html = emailLayoutBase(title, greeting, cards, 'Acessar Relatório Técnico 2026', link, 'Mensagem de teste gerada pelo editor do Apps Script.');
+  const plainText = `Teste de Notificação por E-mail – Relatório Técnico-Pedagógico 2026\nDestino: ${dest}\nData: ${new Date().toLocaleString('pt-BR')}\nLink: ${link}`;
 
   MailApp.sendEmail({
     to: dest,
-    subject: 'Relatório Escolar 2026 – Confirmação de Notificações SEMED',
+    subject: 'Relatório Técnico 2026 – Confirmação de Notificações SEMED',
     body: plainText,
     htmlBody: html,
-    name: 'Relatório Escolar 2026'
+    name: 'Gerência de Ensino 2026'
   });
 
   Logger.log('Sucesso! E-mail de teste enviado para: ' + dest);
   return true;
 }
-/* ---------- roteador ---------- */
+
+function getSenhaAdmin() {
+  if (_CACHE.senhaAdmin !== undefined) return _CACHE.senhaAdmin;
+  const val = PropertiesService.getScriptProperties().getProperty('SENHA_ADMIN');
+  _CACHE.senhaAdmin = String(val || '').trim().toLowerCase();
+  return _CACHE.senhaAdmin;
+}
+
+/* ---------- Roteador principal ---------- */
 function roteia(r) {
-  const a = String(r.action || ''), cpf = so(r.cpf);
+  const a = String(r.action || ''), cpf = so(r.cpf).padStart(11, '0');
+  const cpfRaw = so(r.cpf);
+  const modalidade = String(r.modalidade || r.tecnico || r.escola || '').trim();
   if (r.appUrl) gravaAppUrl(r.appUrl);
 
   if (a.indexOf('admin_') === 0) {
     const s = String(r.senha || '').trim().toLowerCase();
-    const esperada = String(SENHA_ADMIN || '').trim().toLowerCase();
+    const esperada = getSenhaAdmin();
+    if (!esperada) return { ok: false, erro: 'SENHA_ADMIN não configurada nas Propriedades do script.' };
     if (s !== esperada) return { ok: false, erro: 'Senha incorreta.' };
     return admin(r);
   }
   if (a === 'foto') {
     const s = String(r.senha || '').trim().toLowerCase();
-    const esperada = String(SENHA_ADMIN || '').trim().toLowerCase();
-    if (s !== esperada) { const e = dono(cpf, r.escola); if (e) return { ok: false, erro: e }; }
+    const esperada = getSenhaAdmin();
+    if (!esperada || s !== esperada) { const e = dono(cpfRaw, modalidade); if (e) return { ok: false, erro: e }; }
     return foto(r.id);
   }
 
-  if (a === 'login') return resumo(cpf);
-  if (a === 'disponiveis') return { ok: true, escolas: escolas().filter(x => !x.cpf).map(x => x.escola) };
-  
+  if (a === 'login') return resumo(cpfRaw.length === 11 ? cpf : cpfRaw);
+
+  if (a === 'disponiveis') {
+    const minhas = tecnicos().filter(x => x.cpf === cpf).map(x => x.modalidade);
+    const disp = modalidades().filter(m => !minhas.includes(m));
+    return { ok: true, escolas: disp, modalidades: disp };
+  }
+
   if (a === 'vincular') {
     const nome = String(r.nome || '').trim();
     const email = String(r.email || '').trim().toLowerCase();
-    if (cpf.length !== 11) return { ok: false, erro: 'CPF inválido.' };
+    if (cpfRaw.length !== 11) return { ok: false, erro: 'CPF inválido.' };
     if (nome.split(/\s+/).length < 2) return { ok: false, erro: 'Informe seu nome completo.' };
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return { ok: false, erro: 'Informe um e-mail válido para receber notificações da SEMED.' };
     }
-    const x = escolas().find(y => y.escola === r.escola);
-    if (!x) return { ok: false, erro: 'Escola não encontrada.' };
-    if (x.cpf && x.cpf !== cpf) return { ok: false, ocupada: true, erro: 'Esta escola acabou de ser vinculada por outra pessoa. Escolha outra.' };
-    
-    garantirColunasEscolas(aba('Escolas'));
-    aba('Escolas').getRange(x.row, 2, 1, 5).setValues([[cpf, nome, r.funcao || '', email, new Date()]]);
-    _CACHE.escolas = null;
+    if (!modalidades().includes(modalidade)) {
+      return { ok: false, erro: 'Modalidade de ensino não encontrada.' };
+    }
+    if (findVinculo(cpf, modalidade)) {
+      return { ok: false, erro: 'Você já possui um relatório vinculado a esta modalidade.' };
+    }
+    garantirColunasEntidade(aba('Tecnicos'));
+    aba('Tecnicos').appendRow([modalidade, cpf, nome, r.funcao || '', email, new Date()]);
+    _CACHE.tecnicos = null;
     return resumo(cpf);
   }
 
   if (a === 'atualizar_email') {
     const email = String(r.email || '').trim().toLowerCase();
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, erro: 'Informe um e-mail válido.' };
-    const x = escolas().find(y => y.escola === r.escola && y.cpf === cpf);
-    if (!x) return { ok: false, erro: 'Escola não vinculada a este CPF.' };
-    garantirColunasEscolas(aba('Escolas'));
-    aba('Escolas').getRange(x.row, 5).setValue(email);
-    _CACHE.escolas = null;
+    const x = findVinculo(cpf, modalidade);
+    if (!x) return { ok: false, erro: 'Modalidade não vinculada a este CPF.' };
+    garantirColunasEntidade(aba('Tecnicos'));
+    aba('Tecnicos').getRange(x.row, 5).setValue(email);
+    _CACHE.tecnicos = null;
     return { ok: true, email };
   }
 
-  const erro = dono(cpf, r.escola);
+  const erro = dono(cpfRaw, modalidade);
   if (erro) return { ok: false, erro };
 
   if (a === 'load') {
-    const d = respostasEscola(r.escola);
-    const esc = escolas().find(x => x.escola === r.escola);
+    const d = respostasEntidade(modalidade, cpf);
+    const tec = findVinculo(cpf, modalidade);
     return {
       ok: true,
       respostas: d.respostas,
       concluidas: d.concluidas,
       prazo: prazo(),
       encerrado: encerrado(),
-      obs: obsEscola(r.escola),
-      email: esc ? (esc.email || '') : ''
+      obs: obsEntidade(modalidade, cpf),
+      email: tec ? (tec.email || '') : ''
     };
   }
   if (a === 'save') {
     if (!r.etapa) return { ok: false, erro: 'Etapa inválida.' };
-    if (encerrado() && !pendente(r.escola, r.etapa))
+    if (encerrado() && !pendente(modalidade, r.etapa, cpf))
       return { ok: false, erro: 'O prazo para edição terminou em ' + br(prazo()) + '. O relatório está disponível apenas para visualização e impressão.' };
-    salva(cpf, r);
+    salva(cpf, modalidade, r);
 
-    const esc = escolas().find(x => x.escola === r.escola);
-    const respNome = esc ? esc.nome : (r.nome || '');
-    const respFunc = esc ? esc.funcao : '';
+    const tec = findVinculo(cpf, modalidade);
+    const respNome = tec ? tec.nome : (r.nome || '');
+    const respFunc = tec ? tec.funcao : '';
 
-    if (r.concluida && pendente(r.escola, r.etapa)) {
-      atende(r.escola, r.etapa);
-      enviarEmailCorrecao(r.escola, respNome, respFunc, r.etapa, r.titulo || '', r.appUrl);
+    if (r.concluida && pendente(modalidade, r.etapa, cpf)) {
+      atende(modalidade, r.etapa, cpf);
+      enviarEmailCorrecao(modalidade, respNome, respFunc, r.etapa, r.titulo || '', r.appUrl);
     }
 
     if (r.etapa === 'fim' && r.concluida) {
-      enviarEmailFinalizacao(r.escola, respNome, respFunc, r.appUrl);
+      enviarEmailFinalizacao(modalidade, respNome, respFunc, r.appUrl);
     }
 
     return { ok: true };
   }
   if (a === 'upload') {
-    if (encerrado() && !pendente(r.escola, 'anexo')) return { ok: false, erro: 'O prazo para edição terminou.' };
-    const blob = Utilities.newBlob(Utilities.base64Decode(r.data), 'image/jpeg', String(r.escola).slice(0, 40) + ' – ' + (r.nome || 'evidencia.jpg'));
+    if (encerrado() && !pendente(modalidade, 'anexo', cpf)) return { ok: false, erro: 'O prazo para edição terminou.' };
+    const blob = Utilities.newBlob(Utilities.base64Decode(r.data), 'image/jpeg', String(modalidade).slice(0, 30) + '_' + cpf.slice(-4) + ' – ' + (r.nome || 'evidencia.jpg'));
     return { ok: true, id: pasta().createFile(blob).getId() };
   }
   return { ok: false, erro: 'Ação inválida.' };
 }
 
-function salva(cpf, r) {
+function salva(cpf, modalidade, r) {
   const s = aba('Respostas'), d = s.getDataRange().getValues();
-  const n = d.findIndex((l, k) => k > 0 && String(l[1]).trim() === r.escola && l[2] === r.etapa);
+  const n = d.findIndex((l, k) => k > 0 && so(l[0]).padStart(11, '0') === cpf && String(l[1]).trim() === modalidade && l[2] === r.etapa);
   const valor = String(r.valor == null ? '' : r.valor).slice(0, 49000);
   const agora = new Date();
   if (n > 0) {
     const concl = !!r.concluida || sim(d[n][6]);
-    s.getRange(n + 1, 1, 1, 7).setValues([[cpf, r.escola, r.etapa, r.titulo || '', valor, agora, concl]]);
+    s.getRange(n + 1, 1, 1, 7).setValues([[cpf, modalidade, r.etapa, r.titulo || '', valor, agora, concl]]);
   } else {
-    s.appendRow([cpf, r.escola, r.etapa, r.titulo || '', valor, agora, !!r.concluida]);
+    s.appendRow([cpf, modalidade, r.etapa, r.titulo || '', valor, agora, !!r.concluida]);
   }
 }
 
-function atende(escola, etapa) {
+function atende(modalidade, etapa, cpf) {
   const s = aba('Observacoes'), d = s.getDataRange().getValues();
-  const n = d.findIndex((l, k) => k > 0 && String(l[0]).trim() === escola && l[1] === etapa);
-  if (n > 0) s.getRange(n + 1, 6, 1, 2).setValues([['atendida', hoje()]]);
+  const n = d.findIndex((l, k) => k > 0 && String(l[0]).trim() === modalidade && l[1] === etapa && (!cpf || so(l[7]).padStart(11, '0') === cpf));
+  if (n > 0) s.getRange(n + 1, 6, 1, 2).setValues([['revisao', hoje()]]);
   _CACHE.obs = null;
 }
 
-/* ---------- painel administrativo ---------- */
+/* ---------- Painel administrativo ---------- */
 function admin(r) {
   const a = r.action;
+  const modalidade = String(r.modalidade || r.tecnico || r.escola || '').trim();
+  const targetCpf = so(r.targetCpf || r.cpf || '').padStart(11, '0');
+  const hasCpf = so(r.targetCpf || r.cpf || '').length === 11;
+
   if (a === 'admin_resumo') {
     const agg = {}, pend = {}, rev = {};
     aba('Respostas').getDataRange().getValues().slice(1).forEach(l => {
-      const k = String(l[1]).trim(); if (!k) return;
+      const c = so(l[0]).padStart(11, '0');
+      const m = String(l[1] || '').trim();
+      if (!m) return;
+      const k = c + '|' + m;
       const g = agg[k] = agg[k] || { c: {}, n: 0, u: null };
       g.n++; if (sim(l[6])) g.c[l[2]] = 1;
       if (l[5] instanceof Date && (!g.u || l[5] > g.u)) g.u = l[5];
     });
     aba('Observacoes').getDataRange().getValues().slice(1).forEach(l => {
       const st = String(l[5] || '');
-      const k = String(l[0]).trim();
+      const m = String(l[0] || '').trim();
+      const c = so(l[7]).padStart(11, '0');
+      const k = (so(l[7]) ? c + '|' : '') + m;
       if (st === 'pendente') { pend[k] = (pend[k] || 0) + 1; }
-      else if (st === 'revisao') { rev[k] = (rev[k] || 0) + 1; }
+      else if (st === 'revisao' || st === 'atendida') { rev[k] = (rev[k] || 0) + 1; }
+    });
+    const list = tecnicos().map(x => {
+      const k = x.cpf + '|' + x.modalidade;
+      const g = agg[k] || { c: {}, n: 0, u: null };
+      return {
+        escola: x.modalidade,
+        modalidade: x.modalidade,
+        responsavel: x.nome,
+        funcao: x.funcao,
+        email: x.email || '',
+        cpfFull: x.cpf,
+        cpf: x.cpf ? '***.' + x.cpf.slice(3, 6) + '.' + x.cpf.slice(6, 9) + '-**' : '',
+        feitas: Object.keys(g.c).length,
+        total: r.total || 25,
+        fim: !!g.c.fim,
+        iniciada: g.n > 0,
+        pend: pend[k] || 0,
+        rev: rev[k] || 0,
+        atualizado: g.u ? quando(g.u) : ''
+      };
+    });
+    const linkedMods = {};
+    list.forEach(x => { linkedMods[x.modalidade] = true; });
+    modalidades().forEach(m => {
+      if (!linkedMods[m]) {
+        list.push({
+          escola: m,
+          modalidade: m,
+          responsavel: '',
+          funcao: '',
+          email: '',
+          cpfFull: '',
+          cpf: '',
+          feitas: 0,
+          total: r.total || 25,
+          fim: false,
+          iniciada: false,
+          pend: 0,
+          rev: 0,
+          atualizado: ''
+        });
+      }
     });
     return {
       ok: true,
       prazo: prazo(),
       emailAdmin: adminEmail(),
-      escolas: escolas().map(x => {
-        const g = agg[x.escola] || { c: {}, n: 0, u: null };
-        return {
-          escola: x.escola,
-          responsavel: x.nome,
-          funcao: x.funcao,
-          email: x.email || '',
-          cpf: x.cpf ? '***.' + x.cpf.slice(3, 6) + '.' + x.cpf.slice(6, 9) + '-**' : '',
-          feitas: Object.keys(g.c).length,
-          total: r.total,
-          fim: !!g.c.fim,
-          iniciada: g.n > 0,
-          pend: pend[x.escola] || 0,
-          rev: rev[x.escola] || 0,
-          atualizado: g.u ? quando(g.u) : ''
-        };
-      })
+      modalidades: modalidades(),
+      escolas: list
     };
   }
   if (a === 'admin_relatorio') {
-    const d = respostasEscola(r.escola);
-    const escObj = escolas().find(x => x.escola === r.escola);
+    const cpfUse = hasCpf ? targetCpf : '';
+    const d = respostasEntidade(modalidade, cpfUse);
+    const tecObj = cpfUse ? findVinculo(cpfUse, modalidade) : tecnicos().find(x => x.modalidade === modalidade);
     return {
       ok: true,
       respostas: d.respostas,
       concluidas: d.concluidas,
-      obs: obsEscola(r.escola),
-      email: escObj ? (escObj.email || '') : '',
-      responsavel: escObj ? (escObj.nome || '') : ''
+      obs: obsEntidade(modalidade, cpfUse),
+      email: tecObj ? (tecObj.email || '') : '',
+      responsavel: tecObj ? (tecObj.nome || '') : ''
     };
   }
   if (a === 'admin_add') {
-    const n = String(r.escola || '').trim();
-    if (n.length < 3) return { ok: false, erro: 'Informe o nome da escola.' };
-    if (escolas().some(x => x.escola.toLowerCase() === n.toLowerCase())) return { ok: false, erro: 'Esta escola já está cadastrada.' };
-    garantirColunasEscolas(aba('Escolas'));
-    aba('Escolas').appendRow([n, '', '', '', '', '']);
-    _CACHE.escolas = null;
+    const n = modalidade;
+    if (n.length < 3) return { ok: false, erro: 'Informe o nome da modalidade.' };
+    if (modalidades().some(x => x.toLowerCase() === n.toLowerCase())) return { ok: false, erro: 'Esta modalidade já está cadastrada.' };
+    aba('Modalidades').appendRow([n]);
+    _CACHE.modalidades = null;
     return { ok: true };
   }
   if (a === 'admin_liberar') {
-    const x = escolas().find(y => y.escola === r.escola);
-    if (x) aba('Escolas').getRange(x.row, 2, 1, 5).clearContent();
-    _CACHE.escolas = null;
+    const x = hasCpf ? findVinculo(targetCpf, modalidade) : tecnicos().find(y => y.modalidade === modalidade);
+    if (x) aba('Tecnicos').deleteRow(x.row);
+    _CACHE.tecnicos = null;
     return { ok: true };
   }
   if (a === 'admin_excluir') {
-    const x = escolas().find(y => y.escola === r.escola);
-    if (x) aba('Escolas').deleteRow(x.row);
-    _CACHE.escolas = null;
+    if (hasCpf) {
+      const x = findVinculo(targetCpf, modalidade);
+      if (x) aba('Tecnicos').deleteRow(x.row);
+      _CACHE.tecnicos = null;
+    } else {
+      const sm = aba('Modalidades'), dm = sm.getDataRange().getValues();
+      const idx = dm.findIndex((l, k) => k > 0 && String(l[0] || '').trim() === modalidade);
+      if (idx > 0) sm.deleteRow(idx + 1);
+      _CACHE.modalidades = null;
+    }
     return { ok: true };
   }
   if (a === 'admin_prazo') {
@@ -873,30 +951,30 @@ function admin(r) {
   if (a === 'admin_set_email') {
     const em = String(r.email || '').trim().toLowerCase();
     if (em && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) return { ok: false, erro: 'Informe um e-mail válido.' };
-    const x = escolas().find(y => y.escola === r.escola);
-    if (!x) return { ok: false, erro: 'Escola não encontrada.' };
-    garantirColunasEscolas(aba('Escolas'));
-    aba('Escolas').getRange(x.row, 5).setValue(em);
-    _CACHE.escolas = null;
+    const x = hasCpf ? findVinculo(targetCpf, modalidade) : tecnicos().find(y => y.modalidade === modalidade);
+    if (!x) return { ok: false, erro: 'Vínculo não encontrado.' };
+    garantirColunasEntidade(aba('Tecnicos'));
+    aba('Tecnicos').getRange(x.row, 5).setValue(em);
+    _CACHE.tecnicos = null;
     return { ok: true, email: em };
   }
   if (a === 'admin_obs') {
-    if (!escolas().some(x => x.escola === r.escola)) return { ok: false, erro: 'Escola não encontrada.' };
+    const x = hasCpf ? findVinculo(targetCpf, modalidade) : tecnicos().find(y => y.modalidade === modalidade);
+    if (!x) return { ok: false, erro: 'Vínculo não encontrado.' };
     const texto = String(r.texto || '').trim().slice(0, 4000);
     const s = aba('Observacoes'), d = s.getDataRange().getValues();
-    const n = d.findIndex((l, k) => k > 0 && String(l[0]).trim() === r.escola && l[1] === r.etapa);
+    const n = d.findIndex((l, k) => k > 0 && String(l[0]).trim() === modalidade && l[1] === r.etapa && so(l[7]).padStart(11, '0') === x.cpf);
     _CACHE.obs = null;
     if (!texto) { if (n > 0) s.deleteRow(n + 1); return { ok: true }; }
-    const linha = [r.escola, r.etapa, r.titulo || '', texto, hoje(), 'pendente', ''];
-    if (n > 0) s.getRange(n + 1, 1, 1, 7).setValues([linha]); else s.appendRow(linha);
+    const linha = [modalidade, r.etapa, r.titulo || '', texto, hoje(), 'pendente', '', x.cpf];
+    if (n > 0) s.getRange(n + 1, 1, 1, 8).setValues([linha]); else s.appendRow(linha);
     
-    // Dispara e-mail de notificação para a escola
-    const enviado = enviarEmailObservacao(r.escola, r.etapa, r.titulo || '', texto, r.appUrl);
+    const enviado = enviarEmailObservacao(modalidade, x.cpf, r.etapa, r.titulo || '', texto, r.appUrl);
     return { ok: true, emailEnviado: enviado };
   }
   if (a === 'admin_aprovar') {
     const s = aba('Observacoes'), d = s.getDataRange().getValues();
-    const n = d.findIndex((l, k) => k > 0 && String(l[0]).trim() === r.escola && l[1] === r.etapa);
+    const n = d.findIndex((l, k) => k > 0 && String(l[0]).trim() === modalidade && l[1] === r.etapa && (!hasCpf || so(l[7]).padStart(11, '0') === targetCpf));
     _CACHE.obs = null;
     if (n > 0) s.getRange(n + 1, 6, 1, 2).setValues([['aprovada', hoje()]]);
     return { ok: true };
@@ -904,7 +982,7 @@ function admin(r) {
   return { ok: false, erro: 'Ação inválida.' };
 }
 
-/* ---------- fotos no Drive ---------- */
+/* ---------- Fotos no Google Drive ---------- */
 function pasta() {
   const it = DriveApp.getFoldersByName(PASTA_FOTOS);
   return it.hasNext() ? it.next() : DriveApp.createFolder(PASTA_FOTOS);
