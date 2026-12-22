@@ -3873,7 +3873,8 @@
         }
         if (s.sub && s.sub != sub) {
           sub = s.sub;
-          h += `<h2>${esc(sub)}</h2>`;
+          const subClean = sub.replace(/^\d+\.(\d+)/, `${secCount}.$1`);
+          h += `<h2>${esc(subClean)}</h2>`;
         }
         if (s.type === 'txt') {
           h += `<p class="q">${esc(s.t)}</p>` + paras(D[s.id]);
